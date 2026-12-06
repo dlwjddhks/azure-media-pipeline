@@ -121,7 +121,7 @@ job() {
        SPEECH_REGION=$LOC SPEECH_LANG=ko-KR -o none
 }
 
-func() {
+funcapp() {
   log "Function App (Flex Consumption, Python 3.12)"
   az functionapp create -g $RG -n $FUNC --storage-account $ST --flexconsumption-location $LOC \
      --runtime python --runtime-version 3.12 --instance-memory 2048 \
@@ -132,12 +132,12 @@ func() {
   log "코드 배포 (원격 빌드)"
   local dir; dir=$(cd "$(dirname "$0")/.." && pwd)
   cp "$dir/common/db.py" "$dir/functions/db.py"
-  (cd "$dir/functions" && func azure functionapp publish $FUNC --python)
+  (cd "$dir/functions" && command func azure functionapp publish $FUNC --python)
 }
 
 case "${1:-all}" in
-  base) base ;; ai) ai ;; monitor) monitor ;; sql) sql ;; apps) apps ;; job) job ;; func) func ;;
-  all) base; ai; monitor; sql; apps; func ;;
+  base) base ;; ai) ai ;; monitor) monitor ;; sql) sql ;; apps) apps ;; job) job ;; func) funcapp ;;
+  all) base; ai; monitor; sql; apps; funcapp ;;
   *) echo "알 수 없는 단계: $1"; exit 1 ;;
 esac
 log "완료: ${1:-all}"
