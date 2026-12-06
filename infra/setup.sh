@@ -123,7 +123,7 @@ job() {
 
 funcapp() {
   log "Function App (Flex Consumption, Python 3.12)"
-  az functionapp create -g $RG -n $FUNC --storage-account $ST --flexconsumption-location $LOC \
+  az functionapp show -g $RG -n $FUNC -o none 2>/dev/null || az functionapp create -g $RG -n $FUNC --storage-account $ST --flexconsumption-location $LOC \
      --runtime python --runtime-version 3.12 --instance-memory 2048 \
      --deployment-storage-auth-type StorageAccountConnectionString --app-insights $APPI -o none
   az functionapp config appsettings set -g $RG -n $FUNC -o none --settings \
