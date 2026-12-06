@@ -4,6 +4,7 @@ image-jobs 큐에 Event Grid(BlobCreated) 메시지가 들어오면 실행된다
 처리 흐름: Blob 다운로드 → Azure AI Vision(Image Analysis 4.0 Read) → SQL 갱신
 실패 시 Functions 런타임이 자동 재시도하고, maxDequeueCount 초과 시 image-jobs-poison 큐로 격리한다.
 """
+import base64
 import json
 import logging
 import os
@@ -40,7 +41,11 @@ def ocr(image: bytes) -> str:
 
 @app.queue_trigger(arg_name="msg", queue_name="image-jobs", connection="JobsStorage")
 def image_ocr(msg: func.QueueMessage) -> None:
-    event = json.loads(msg.get_body().decode("utf-8"))
+    body = msg.get_body().decode("utf-8")
+    try:
+        event = json.loads(body)
+    except json.JSONDecodeError:  # Event Grid → Storage Queue 메시지는 base64로 인코딩되어 들어온다
+        event = json.loads(base64.b64decode(body))
     if isinstance(event, list):
         event = event[0]
     blob_name = event["subject"].split("/blobs/", 1)[1]
