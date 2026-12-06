@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Azure 리소스 생성 스크립트 (Azure Cloud Shell에서 실행)
-#   사용법: bash setup.sh <단계>     단계: base | ai | monitor | sql | apps | job | func | all
+#   사용법: bash setup.sh <단계>     단계: base | ai | monitor | sql | apps | job | func | all | pause | resume
 #
 # 인증 방식: 학교 테넌트(skuniv.ac.kr)의 Entra 디렉터리 객체 한도(50,000) 초과로 Managed Identity를 만들 수 없어,
 #           연결 문자열/키를 "Azure 앱 비밀값"(Container Apps secret, Functions 앱 설정)으로만 주입한다.
@@ -135,8 +135,34 @@ funcapp() {
   (cd "$dir/functions" && command func azure functionapp publish $FUNC --python)
 }
 
+# 작업 중단/재개 (유휴 시 과금·오작동 방지용)
+pause() {
+  log "일시 정지: Functions 중지, 웹 외부 접속 차단, 영상 작업자 실행 0, Event Grid 라우팅 해제"
+  az functionapp stop -g $RG -n $FUNC
+  az containerapp ingress disable -g $RG -n media-web -o none
+  az containerapp job update -g $RG -n video-worker --max-executions 0 -o none
+  for s in route-image route-video; do az eventgrid system-topic event-subscription delete -g $RG --system-topic-name egt-$ST -n $s -y 2>/dev/null || true; done
+}
+
+resume() {
+  log "재개: Event Grid 라우팅, 영상 작업자, 웹 외부 접속, Functions"
+  local stid; stid=$(az storage account show -g $RG -n $ST --query id -o tsv)
+  az eventgrid system-topic event-subscription create -g $RG --system-topic-name egt-$ST -n route-image \
+     --endpoint-type storagequeue --endpoint "$stid/queueservices/default/queues/image-jobs" \
+     --included-event-types Microsoft.Storage.BlobCreated --subject-begins-with /blobServices/default/containers/uploads/ \
+     --advanced-filter subject StringEndsWith .jpg .jpeg .png .bmp .gif .tiff .tif -o none
+  az eventgrid system-topic event-subscription create -g $RG --system-topic-name egt-$ST -n route-video \
+     --endpoint-type storagequeue --endpoint "$stid/queueservices/default/queues/video-jobs" \
+     --included-event-types Microsoft.Storage.BlobCreated --subject-begins-with /blobServices/default/containers/uploads/ \
+     --advanced-filter subject StringEndsWith .mp4 .mov .webm .mkv .m4a .mp3 .wav -o none
+  az containerapp job update -g $RG -n video-worker --max-executions 5 -o none
+  az containerapp ingress enable -g $RG -n media-web --type external --target-port 8000 -o none
+  az functionapp start -g $RG -n $FUNC
+  echo "웹 주소: https://$(az containerapp show -g $RG -n media-web --query properties.configuration.ingress.fqdn -o tsv)"
+}
+
 case "${1:-all}" in
-  base) base ;; ai) ai ;; monitor) monitor ;; sql) sql ;; apps) apps ;; job) job ;; func) funcapp ;;
+  base) base ;; ai) ai ;; monitor) monitor ;; sql) sql ;; apps) apps ;; job) job ;; func) funcapp ;; pause) pause ;; resume) resume ;;
   all) base; ai; monitor; sql; apps; funcapp ;;
   *) echo "알 수 없는 단계: $1"; exit 1 ;;
 esac
