@@ -18,7 +18,6 @@ import threading
 import time
 
 import azure.cognitiveservices.speech as speechsdk
-from azure.identity import DefaultAzureCredential
 from azure.storage.blob import BlobServiceClient, ContentSettings
 from azure.storage.queue import QueueClient
 
@@ -27,18 +26,15 @@ import db
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("video-worker")
 
-ACCOUNT_URL_BLOB = f"https://{os.environ['STORAGE_ACCOUNT']}.blob.core.windows.net"
-ACCOUNT_URL_QUEUE = f"https://{os.environ['STORAGE_ACCOUNT']}.queue.core.windows.net"
+STORAGE_CONNECTION = os.environ["STORAGE_CONNECTION"]
 QUEUE_NAME = os.getenv("VIDEO_QUEUE", "video-jobs")
 POISON_QUEUE = f"{QUEUE_NAME}-poison"
 RESULTS_CONTAINER = os.getenv("RESULTS_CONTAINER", "results")
 SPEECH_REGION = os.environ["SPEECH_REGION"]
-SPEECH_RESOURCE_ID = os.environ["SPEECH_RESOURCE_ID"]
+SPEECH_KEY = os.environ["SPEECH_KEY"]
 SPEECH_LANG = os.getenv("SPEECH_LANG", "ko-KR")
 MAX_DEQUEUE = int(os.getenv("MAX_DEQUEUE", "3"))
 WORKER_NAME = os.getenv("CONTAINER_APP_REPLICA_NAME") or socket.gethostname()
-
-cred = DefaultAzureCredential()
 
 
 def parse_event(content: str) -> str:
@@ -69,9 +65,8 @@ def srt_time(ticks: int) -> str:
 
 
 def transcribe(wav_path: str) -> list[tuple[int, int, str]]:
-    """Speech SDK 연속 인식. Entra ID(Managed Identity) 토큰으로 인증한다."""
-    token = cred.get_token("https://cognitiveservices.azure.com/.default").token
-    config = speechsdk.SpeechConfig(auth_token=f"aad#{SPEECH_RESOURCE_ID}#{token}", region=SPEECH_REGION)
+    """Speech SDK 연속 인식 (키는 Container Apps 비밀값에서 주입)."""
+    config = speechsdk.SpeechConfig(subscription=SPEECH_KEY, region=SPEECH_REGION)
     config.speech_recognition_language = SPEECH_LANG
     recognizer = speechsdk.SpeechRecognizer(
         speech_config=config, audio_config=speechsdk.audio.AudioConfig(filename=wav_path)
@@ -111,7 +106,7 @@ def to_srt(segments: list[tuple[int, int, str]]) -> str:
 
 
 def process(blob_name: str) -> None:
-    blob_svc = BlobServiceClient(ACCOUNT_URL_BLOB, credential=cred)
+    blob_svc = BlobServiceClient.from_connection_string(STORAGE_CONNECTION)
     db.mark_processing(blob_name, "video", WORKER_NAME)
     t0 = time.time()
     with tempfile.TemporaryDirectory() as tmp:
@@ -134,7 +129,7 @@ def process(blob_name: str) -> None:
 
 
 def main() -> int:
-    queue = QueueClient(ACCOUNT_URL_QUEUE, QUEUE_NAME, credential=cred)
+    queue = QueueClient.from_connection_string(STORAGE_CONNECTION, QUEUE_NAME)
     msg = next(iter(queue.receive_messages(max_messages=1, visibility_timeout=900)), None)
     if msg is None:
         log.info("큐가 비어 있음. 종료")
@@ -156,7 +151,7 @@ def main() -> int:
                 log.exception("DB 실패 기록 불가")
         if msg.dequeue_count >= MAX_DEQUEUE:
             # 여러 번 실패한 메시지는 poison 큐로 격리 → 무한 재시도 방지
-            poison = QueueClient(ACCOUNT_URL_QUEUE, POISON_QUEUE, credential=cred)
+            poison = QueueClient.from_connection_string(STORAGE_CONNECTION, POISON_QUEUE)
             poison.send_message(msg.content)
             queue.delete_message(msg)
             log.error("poison 큐로 이동: %s", blob_name)

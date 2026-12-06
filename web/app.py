@@ -2,16 +2,14 @@
 
 - 파일 자체는 서버를 거치지 않는다: 서버는 짧은 수명의 SAS URL만 발급하고 브라우저가 Blob에 직접 업로드한다 (Valet Key 패턴).
 - 업로드 이후 처리는 Event Grid → Storage Queue → (Functions / Container Apps Job) 이 비동기로 수행한다.
-- 모든 Azure 인증은 Managed Identity. 코드와 설정에 키/비밀번호가 없다.
+- 연결 문자열/키는 코드에 없고 Azure Container Apps 비밀값(secret)으로만 주입된다.
 """
 import os
 import re
 import socket
 import uuid
 from datetime import datetime, timedelta, timezone
-from threading import Lock
 
-from azure.identity import DefaultAzureCredential
 from azure.storage.blob import BlobSasPermissions, BlobServiceClient, generate_blob_sas
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse
@@ -19,33 +17,19 @@ from pydantic import BaseModel
 
 import db
 
-ACCOUNT = os.environ["STORAGE_ACCOUNT"]
-blob_svc = BlobServiceClient(f"https://{ACCOUNT}.blob.core.windows.net", credential=DefaultAzureCredential())
+blob_svc = BlobServiceClient.from_connection_string(os.environ["STORAGE_CONNECTION"])
+ACCOUNT = blob_svc.account_name
+ACCOUNT_KEY = blob_svc.credential.account_key
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tiff", ".tif"}
 VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv", ".m4a", ".mp3", ".wav"}
 MAX_BYTES = {"image": 20 * 1024 * 1024, "video": 200 * 1024 * 1024}
 
 app = FastAPI(title="Azure Media Pipeline")
-_key_lock = Lock()
-_key_cache: dict = {}
-
-
-def delegation_key():
-    """User Delegation Key: 계정 키 없이 Managed Identity로 SAS를 서명한다. (1시간 캐시)"""
-    now = datetime.now(timezone.utc)
-    with _key_lock:
-        if not _key_cache or _key_cache["expires"] - now < timedelta(minutes=10):
-            expires = now + timedelta(hours=1)
-            _key_cache["key"] = blob_svc.get_user_delegation_key(now - timedelta(minutes=5), expires)
-            _key_cache["expires"] = expires
-        return _key_cache["key"]
-
-
 def sas_url(container: str, blob: str, perm: BlobSasPermissions, minutes: int) -> str:
     token = generate_blob_sas(
         account_name=ACCOUNT, container_name=container, blob_name=blob,
-        user_delegation_key=delegation_key(), permission=perm,
+        account_key=ACCOUNT_KEY, permission=perm,
         expiry=datetime.now(timezone.utc) + timedelta(minutes=minutes),
     )
     return f"https://{ACCOUNT}.blob.core.windows.net/{container}/{blob}?{token}"

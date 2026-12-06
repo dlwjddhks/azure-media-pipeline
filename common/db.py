@@ -1,18 +1,16 @@
-"""Azure SQL 접속 헬퍼 (Managed Identity 토큰 인증, 비밀번호 없음).
+"""Azure SQL 접속 헬퍼.
+
+접속 정보(SQL_CONNECTION)는 코드가 아니라 Azure 앱 비밀값(Container Apps secret / Functions 앱 설정)에서 주입된다.
+(학교 테넌트의 디렉터리 객체 한도 때문에 Managed Identity 대신 SQL 인증 사용)
 
 web / video-worker / functions 에 동일한 파일을 복사해서 사용한다.
 서버리스 DB가 자동 일시 중지 상태이면 첫 연결이 실패할 수 있으므로 재시도한다.
 """
 import os
-import struct
 import time
 import logging
 
 import pyodbc
-from azure.identity import DefaultAzureCredential
-
-_cred = DefaultAzureCredential()
-_SQL_COPT_SS_ACCESS_TOKEN = 1256
 
 SCHEMA_SQL = """
 IF OBJECT_ID('dbo.jobs') IS NULL
@@ -43,18 +41,13 @@ def _driver() -> str:
 
 
 def connect(retries: int = 4) -> pyodbc.Connection:
-    conn_str = (
-        f"Driver={{{_driver()}}};Server=tcp:{os.environ['SQL_SERVER']},1433;"
-        f"Database={os.environ['SQL_DB']};Encrypt=yes;TrustServerCertificate=no;"
-        "Connection Timeout=60"
-    )
+    # SQL_CONNECTION 예: Server=tcp:xxx.database.windows.net,1433;Database=mediadb;Uid=...;Pwd={...};Encrypt=yes;
+    conn_str = f"Driver={{{_driver()}}};{os.environ['SQL_CONNECTION']};Connection Timeout=60"
     last = None
     for attempt in range(1, retries + 1):
         try:
-            token = _cred.get_token("https://database.windows.net/.default").token.encode("utf-16-le")
-            packed = struct.pack(f"<I{len(token)}s", len(token), token)
-            return pyodbc.connect(conn_str, attrs_before={_SQL_COPT_SS_ACCESS_TOKEN: packed})
-        except pyodbc.Error as e:  # 40613: DB 재개(resume) 중
+            return pyodbc.connect(conn_str)
+        except pyodbc.Error as e:  # 40613: 서버리스 DB 재개(resume) 중
             last = e
             logging.warning("SQL 연결 실패 (%d/%d): %s", attempt, retries, e)
             time.sleep(15 * attempt)

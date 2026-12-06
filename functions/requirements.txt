@@ -1,5 +1,4 @@
 azure-functions
-azure-identity==1.19.0
 azure-storage-blob==12.24.0
 requests==2.32.3
 pyodbc==5.2.0

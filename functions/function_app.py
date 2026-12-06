@@ -11,24 +11,22 @@ import time
 
 import azure.functions as func
 import requests
-from azure.identity import DefaultAzureCredential
 from azure.storage.blob import BlobServiceClient
 
 import db
 
 app = func.FunctionApp()
-cred = DefaultAzureCredential()
-blob_svc = BlobServiceClient(f"https://{os.environ['STORAGE_ACCOUNT']}.blob.core.windows.net", credential=cred)
+blob_svc = BlobServiceClient.from_connection_string(os.environ["JobsStorage"])
 VISION_ENDPOINT = os.environ["VISION_ENDPOINT"].rstrip("/")
+VISION_KEY = os.environ["VISION_KEY"]
 WORKER = os.getenv("WEBSITE_INSTANCE_ID", os.getenv("HOSTNAME", "func"))[:12] or "func"
 
 
 def ocr(image: bytes) -> str:
-    token = cred.get_token("https://cognitiveservices.azure.com/.default").token
     url = f"{VISION_ENDPOINT}/computervision/imageanalysis:analyze?api-version=2024-02-01&features=read"
     for attempt in range(5):
         r = requests.post(url, data=image, timeout=60, headers={
-            "Authorization": f"Bearer {token}", "Content-Type": "application/octet-stream"})
+            "Ocp-Apim-Subscription-Key": VISION_KEY, "Content-Type": "application/octet-stream"})
         if r.status_code == 429:  # F0: 분당 20건 제한 → 대기 후 재시도
             wait = int(r.headers.get("Retry-After", "5")) + attempt * 3
             logging.warning("Vision 429, %ds 대기", wait)

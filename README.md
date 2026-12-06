@@ -26,7 +26,8 @@
                   실패 3회 → *-poison 큐로 격리
 
 모니터링: Application Insights / Log Analytics / Azure Monitor
-인증: 사용자 할당 Managed Identity 하나로 Storage · SQL · AI 모두 접근 (코드/설정에 키 없음)
+인증: 연결 문자열·키는 Azure 앱 비밀값(Container Apps secret, Functions 앱 설정)으로만 주입 (코드·GitHub에 키 없음)
+      ※ 학교 테넌트 Entra 디렉터리 객체 한도(50,000) 초과로 Managed Identity 생성 불가 → 비밀값 방식으로 대체
 부하 테스트: Azure VM (B1s)에서 vm/loadgen.py 실행
 ```
 
