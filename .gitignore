@@ -3,3 +3,5 @@ __pycache__/
 .venv/
 functions/db.py
 local.settings.json
+samples/sample_speech.wav
+samples/sample_video.mp4
