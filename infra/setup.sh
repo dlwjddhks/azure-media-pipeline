@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Azure 리소스 생성 스크립트 (Azure Cloud Shell에서 실행)
-#   사용법: bash setup.sh <단계>     단계: base | ai | monitor | sql | apps | func | all
+#   사용법: bash setup.sh <단계>     단계: base | ai | monitor | sql | apps | job | func | all
 #
 # 인증 방식: 학교 테넌트(skuniv.ac.kr)의 Entra 디렉터리 객체 한도(50,000) 초과로 Managed Identity를 만들 수 없어,
 #           연결 문자열/키를 "Azure 앱 비밀값"(Container Apps secret, Functions 앱 설정)으로만 주입한다.
@@ -94,7 +94,6 @@ sql() {
 
 apps() {
   log "Container Apps 환경 (표준 환경 + Consumption 프로필. Express 모드는 Job 미지원)"
-  az extension add -n containerapp --upgrade -y -o none
   az containerapp env create -g $RG -n $CAE -l $LOC --environment-mode WorkloadProfiles \
      --logs-workspace-id "$(az monitor log-analytics workspace show -g $RG -n $LAW --query customerId -o tsv)" \
      --logs-workspace-key "$(az monitor log-analytics workspace get-shared-keys -g $RG -n $LAW --query primarySharedKey -o tsv)" -o none
@@ -106,6 +105,11 @@ apps() {
      --secrets storage-conn="$(st_conn)" sql-conn="$(sql_conn)" \
      --env-vars STORAGE_CONNECTION=secretref:storage-conn SQL_CONNECTION=secretref:sql-conn -o none
 
+  job
+  echo "웹 주소: https://$(az containerapp show -g $RG -n media-web --query properties.configuration.ingress.fqdn -o tsv)"
+}
+
+job() {
   log "영상 작업자: 이벤트 기반 Job, KEDA azure-queue 스케일러 (메시지 1개당 실행 1개, 최대 5개 병렬)"
   az containerapp job create -g $RG -n video-worker --environment $CAE --image $GHCR/media-video-worker:latest \
      --trigger-type Event --replica-timeout 1800 --replica-retry-limit 0 --replica-completion-count 1 --parallelism 1 \
@@ -115,7 +119,6 @@ apps() {
      --scale-rule-metadata queueName=video-jobs queueLength=1 --scale-rule-auth connection=storage-conn \
      --env-vars STORAGE_CONNECTION=secretref:storage-conn SQL_CONNECTION=secretref:sql-conn SPEECH_KEY=secretref:speech-key \
        SPEECH_REGION=$LOC SPEECH_LANG=ko-KR -o none
-  echo "웹 주소: https://$(az containerapp show -g $RG -n media-web --query properties.configuration.ingress.fqdn -o tsv)"
 }
 
 func() {
@@ -133,7 +136,7 @@ func() {
 }
 
 case "${1:-all}" in
-  base) base ;; ai) ai ;; monitor) monitor ;; sql) sql ;; apps) apps ;; func) func ;;
+  base) base ;; ai) ai ;; monitor) monitor ;; sql) sql ;; apps) apps ;; job) job ;; func) func ;;
   all) base; ai; monitor; sql; apps; func ;;
   *) echo "알 수 없는 단계: $1"; exit 1 ;;
 esac
