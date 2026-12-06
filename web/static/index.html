@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Azure Media Pipeline · OCR / 자동 자막</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --line:#e3e6ea; --text:#1d2330; --muted:#677084; --accent:#0a66d6;
+          --ok:#1a7f45; --warn:#b26a00; --err:#c0322b; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Pretendard","Malgun Gothic",system-ui,sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:20px 32px; background:var(--card); border-bottom:1px solid var(--line); }
+  header h1 { margin:0; font-size:20px; }
+  header p { margin:4px 0 0; color:var(--muted); font-size:13px; }
+  main { max-width:1100px; margin:24px auto; padding:0 20px; display:grid; gap:20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:20px; }
+  .card h2 { margin:0 0 14px; font-size:16px; }
+  #drop { border:2px dashed var(--line); border-radius:10px; padding:28px; text-align:center; color:var(--muted); cursor:pointer; }
+  #drop.over { border-color:var(--accent); color:var(--accent); }
+  #uploads div { font-size:13px; margin-top:6px; }
+  .stats { display:flex; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
+  .stat { padding:8px 14px; border:1px solid var(--line); border-radius:8px; font-size:13px; }
+  .stat b { font-size:18px; margin-left:6px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { padding:8px 6px; border-bottom:1px solid var(--line); text-align:left; }
+  th { color:var(--muted); font-weight:600; }
+  tr.click { cursor:pointer; } tr.click:hover { background:#f0f4fa; }
+  .badge { padding:2px 8px; border-radius:99px; font-size:12px; font-weight:600; }
+  .PENDING { background:#eef0f3; color:var(--muted); }
+  .PROCESSING { background:#fff3e0; color:var(--warn); }
+  .DONE { background:#e6f4ea; color:var(--ok); }
+  .FAILED { background:#fdecea; color:var(--err); }
+  #detail img, #detail video { max-width:100%; max-height:420px; border-radius:8px; background:#000; }
+  #detail pre { white-space:pre-wrap; background:var(--bg); padding:12px; border-radius:8px; font-size:13px; max-height:300px; overflow:auto; }
+  .muted { color:var(--muted); font-size:12px; }
+  a.btn { display:inline-block; margin-top:8px; font-size:13px; color:var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Azure Media Pipeline</h1>
+  <p>이미지 → 텍스트 추출(OCR) · 영상 → 자동 자막(SRT) | Event Grid · Storage Queue · Functions · Container Apps(KEDA) 기반 서버리스 파이프라인</p>
+</header>
+<main>
+  <section class="card">
+    <h2>파일 업로드</h2>
+    <div id="drop">이미지(jpg, png 등) 또는 영상(mp4, mov 등)을 끌어다 놓거나 클릭해서 선택하세요
+      <input id="file" type="file" multiple accept="image/*,video/*,audio/*" hidden></div>
+    <div id="uploads"></div>
+  </section>
+
+  <section class="card">
+    <h2>처리 현황 <span class="muted" id="served"></span></h2>
+    <div class="stats" id="stats"></div>
+    <table>
+      <thead><tr><th>파일</th><th>유형</th><th>상태</th><th>처리 인스턴스</th><th>소요(ms)</th><th>업로드 시각</th></tr></thead>
+      <tbody id="jobs"><tr><td colspan="6" class="muted">불러오는 중… (유휴 상태였다면 첫 응답에 수십 초 걸릴 수 있습니다)</td></tr></tbody>
+    </table>
+  </section>
+
+  <section class="card" id="detailCard" hidden>
+    <h2 id="detailTitle">결과</h2>
+    <div id="detail"></div>
+  </section>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => (s ?? "").toString().replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+const drop = $("#drop"), input = $("#file");
+drop.onclick = () => input.click();
+drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); upload([...e.dataTransfer.files]); };
+input.onchange = () => upload([...input.files]);
+
+async function upload(files) {
+  for (const f of files) {
+    const line = document.createElement("div");
+    line.textContent = `${f.name}: SAS 발급 중…`;
+    $("#uploads").prepend(line);
+    try {
+      const r = await fetch("/api/uploads", { method: "POST", headers: {"Content-Type": "application/json"},
+                                               body: JSON.stringify({ file_name: f.name, size: f.size }) });
+      if (!r.ok) throw new Error((await r.json()).detail || r.status);
+      const { upload_url } = await r.json();
+      line.textContent = `${f.name}: Blob Storage로 직접 업로드 중…`;
+      const put = await fetch(upload_url, { method: "PUT", body: f,
+                     headers: { "x-ms-blob-type": "BlockBlob", "Content-Type": f.type || "application/octet-stream" } });
+      if (!put.ok) throw new Error("업로드 실패 " + put.status);
+      line.textContent = `✅ ${f.name}: 업로드 완료 → 이벤트 발생, 큐에서 처리 대기`;
+      refresh();
+    } catch (e) { line.textContent = `❌ ${f.name}: ${e.message}`; }
+  }
+}
+
+let selected = null;
+async function refresh() {
+  try {
+    const r = await fetch("/api/jobs"); const d = await r.json();
+    $("#served").textContent = `(응답 레플리카: ${d.served_by})`;
+    const s = d.stats;
+    $("#stats").innerHTML = ["PENDING","PROCESSING","DONE","FAILED"].map(k =>
+      `<div class="stat"><span class="badge ${k}">${k}</span><b>${s[k] || 0}</b></div>`).join("");
+    $("#jobs").innerHTML = d.jobs.length ? d.jobs.map(j => `
+      <tr class="click" onclick="show('${j.id}')">
+        <td>${esc(j.file_name)}</td><td>${j.media_type === "image" ? "이미지(OCR)" : "영상(자막)"}</td>
+        <td><span class="badge ${j.status}">${j.status}</span></td>
+        <td class="muted">${esc(j.worker || "-")}</td><td>${j.duration_ms ?? "-"}</td>
+        <td class="muted">${new Date(j.created_at).toLocaleString()}</td></tr>`).join("")
+      : `<tr><td colspan="6" class="muted">아직 업로드한 파일이 없습니다.</td></tr>`;
+    if (selected) show(selected, true);
+  } catch (e) { /* 콜드 스타트 중 */ }
+}
+
+async function show(id, silent) {
+  selected = id;
+  const j = await (await fetch(`/api/jobs/${id}`)).json();
+  $("#detailCard").hidden = false;
+  $("#detailTitle").textContent = `결과 · ${j.file_name}`;
+  const key = `${id}:${j.status}`;
+  if (silent && $("#detail").dataset.key === key) return;
+  $("#detail").dataset.key = key;
+  let media = "";
+  if (j.media_type === "image") media = `<img src="${j.media_url}" alt="">`;
+  else media = `<video controls src="${j.media_url}" crossorigin="anonymous">
+      ${j.has_subtitle ? `<track default kind="subtitles" srclang="ko" label="한국어" src="/api/jobs/${id}/subtitle.vtt">` : ""}</video>`;
+  $("#detail").innerHTML = `${media}
+    <p><span class="badge ${j.status}">${j.status}</span> <span class="muted">처리: ${esc(j.worker || "-")}</span></p>
+    ${j.error ? `<pre>${esc(j.error)}</pre>` : ""}
+    ${j.result_text ? `<h3>${j.media_type === "image" ? "추출된 텍스트" : "자막 전체 텍스트"}</h3><pre>${esc(j.result_text)}</pre>` : ""}
+    ${j.has_subtitle ? `<a class="btn" href="/api/jobs/${id}/subtitle.srt">SRT 자막 파일 다운로드</a>` : ""}`;
+}
+
+refresh(); setInterval(refresh, 4000);
+</script>
+</body>
+</html>

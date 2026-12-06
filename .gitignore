@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+.venv/
+functions/db.py
+local.settings.json
