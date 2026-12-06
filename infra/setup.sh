@@ -93,8 +93,9 @@ sql() {
 }
 
 apps() {
-  log "Container Apps 환경 (소비 플랜)"
-  az containerapp env create -g $RG -n $CAE -l $LOC \
+  log "Container Apps 환경 (표준 환경 + Consumption 프로필. Express 모드는 Job 미지원)"
+  az extension add -n containerapp --upgrade -y -o none
+  az containerapp env create -g $RG -n $CAE -l $LOC --environment-mode WorkloadProfiles \
      --logs-workspace-id "$(az monitor log-analytics workspace show -g $RG -n $LAW --query customerId -o tsv)" \
      --logs-workspace-key "$(az monitor log-analytics workspace get-shared-keys -g $RG -n $LAW --query primarySharedKey -o tsv)" -o none
 
