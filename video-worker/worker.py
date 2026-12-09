@@ -98,6 +98,21 @@ def transcribe(wav_path: str) -> list[tuple[int, int, str]]:
     return segments
 
 
+def transcribe_with_retry(wav_path: str, attempts: int = 6) -> list[tuple[int, int, str]]:
+    """무료(F0) Speech는 동시 요청 수가 제한되어 병렬 작업자끼리 거절(429)될 수 있다 → 대기 후 재시도."""
+    for i in range(1, attempts + 1):
+        try:
+            return transcribe(wav_path)
+        except RuntimeError as e:
+            msg = str(e)
+            if i == attempts or not any(k in msg for k in ("429", "TooManyRequests", "Too many", "quota", "ServiceBusy")):
+                raise
+            wait = 10 * i
+            log.warning("Speech 한도 초과로 %ds 후 재시도 (%d/%d): %s", wait, i, attempts, msg[:120])
+            time.sleep(wait)
+    return []
+
+
 def to_srt(segments: list[tuple[int, int, str]]) -> str:
     lines = []
     for i, (start, end, text) in enumerate(segments, 1):
@@ -115,7 +130,7 @@ def process(blob_name: str) -> None:
         with open(src, "wb") as f:
             blob_svc.get_blob_client("uploads", blob_name).download_blob().readinto(f)
         extract_audio(src, wav)
-        segments = transcribe(wav)
+        segments = transcribe_with_retry(wav)
 
     srt = to_srt(segments) if segments else ""
     srt_name = os.path.splitext(blob_name)[0] + ".srt"
@@ -130,7 +145,7 @@ def process(blob_name: str) -> None:
 
 def main() -> int:
     queue = QueueClient.from_connection_string(STORAGE_CONNECTION, QUEUE_NAME)
-    msg = next(iter(queue.receive_messages(max_messages=1, visibility_timeout=900)), None)
+    msg = next(iter(queue.receive_messages(max_messages=1, visibility_timeout=600)), None)
     if msg is None:
         log.info("큐가 비어 있음. 종료")
         return 0
