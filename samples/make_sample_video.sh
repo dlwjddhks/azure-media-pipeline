@@ -21,8 +21,12 @@ curl -sf -X POST "https://$LOC.tts.speech.microsoft.com/cognitiveservices/v1" \
   --data-binary @/tmp/tts.xml -o sample_speech.wav
 echo "음성 생성: sample_speech.wav ($(du -h sample_speech.wav | cut -f1))"
 
-if command -v ffmpeg >/dev/null; then
-  ffmpeg -y -loglevel error -loop 1 -i sample_ocr.png -i sample_speech.wav \
+FFMPEG=$(command -v ffmpeg || true)
+if [ -z "$FFMPEG" ]; then  # Cloud Shell에는 ffmpeg가 없으므로 정적 바이너리 패키지 사용
+  pip install --user -q imageio-ffmpeg && FFMPEG=$(python3 -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())")
+fi
+if [ -n "$FFMPEG" ]; then
+  "$FFMPEG" -y -loglevel error -loop 1 -i sample_ocr.png -i sample_speech.wav \
     -c:v libx264 -tune stillimage -pix_fmt yuv420p -vf scale=1280:-2 -c:a aac -b:a 96k -shortest sample_video.mp4
   echo "영상 생성: sample_video.mp4 ($(du -h sample_video.mp4 | cut -f1))"
 else
